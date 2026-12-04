@@ -66,6 +66,19 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ inputs.tag }}
+      - name: Resolve scyllaridae version
+        id: scyllaridae
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The scyllaridae binary reports only "(devel)", so read the version isle-buildkit pins for our base tag.
+          set -euo pipefail
+          tag=$(sed -n 's/^ARG ISLE_BUILDKIT_TAG=//p' Dockerfile | head -1)
+          [ -n "$tag" ] || { echo "no ARG ISLE_BUILDKIT_TAG default in Dockerfile" >&2; exit 1; }
+          ver=$(gh api "repos/Islandora-Devops/isle-buildkit/contents/images/scyllaridae/Dockerfile?ref=$tag" --jq .content | base64 -d | sed -n 's/^ARG SCYLLARIDAE_VERSION=//p' | head -1)
+          [ -n "$ver" ] || { echo "no SCYLLARIDAE_VERSION in isle-buildkit $tag" >&2; exit 1; }
+          echo "isle-buildkit $tag pins scyllaridae $ver"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
       - name: Last tag
         id: last-tag
         env:
@@ -167,6 +180,7 @@ jobs:
           tags: smoke-test:local
           build-args: |
             ${{ inputs.build-args }}
+            SCYLLARIDAE_VERSION=${{ steps.scyllaridae.outputs.version }}
             DGI_PKG_CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
           # Anything but an unmerged PR (schedule, dispatch, tag push, merged-PR release)
           # builds without a cache so rebuilds can't ship stale layers.
@@ -191,4 +205,5 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
             ${{ inputs.build-args }}
+            SCYLLARIDAE_VERSION=${{ steps.scyllaridae.outputs.version }}
             DGI_PKG_CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
