@@ -10,10 +10,23 @@ on:
   workflow_dispatch:
 
 jobs:
+  last-tag:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: t
+        run: echo "tag=$(git describe --tags --abbrev=0)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: last-tag
     uses: ./.github/workflows/build-image.yml
     secrets: inherit
     with:
+      tag: ${{ needs.last-tag.outputs.tag }}
       image-name: hypercube
 
   # GitHub disables scheduled workflows in public repos after 60 days without
