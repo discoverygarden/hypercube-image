@@ -5,7 +5,7 @@ Hypercube on [scyllaridae](https://github.com/Islandora/scyllaridae), built on t
 
 Adds to upstream:
 - The build log lists every installed package as `DGI-PKG <arch> apk <name> <version>`, and the same manifest is baked into the image at `/etc/dgi-pkg-manifest` (root-only, mode 600; the build fails if it is empty).
-- The manifest also has a `DGI-PKG <arch> src scyllaridae isle-buildkit-<tag>` line (the scyllaridae binary reports only `(devel)`, so the base tag stands in for its version).
+- The manifest also has `DGI-PKG <arch> src scyllaridae <version>`: the binary reports only `(devel)`, so CI reads the version isle-buildkit pins for the base tag and passes it as the `SCYLLARIDAE_VERSION` build arg (required; a local `docker build` needs `--build-arg SCYLLARIDAE_VERSION=<x.y.z>`).
 
 No JWT verification here: access is limited by the chart's NetworkPolicies, and Drupal checks its own token when the service fetches the source and when alpaca writes back.
 

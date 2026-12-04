@@ -8,14 +8,15 @@ FROM islandora/hypercube:${ISLE_BUILDKIT_TAG}
 #   DGI-PKG <arch> <type> <name> <version>
 # and also writes it to /etc/dgi-pkg-manifest (root-only, mode 600) in the image, so security checks do
 # not depend on build logs. DGI_PKG_CACHE_BUST (set by CI) keeps a cached layer from hiding the log lines.
-# scyllaridae is vendored by isle-buildkit and its binary reports only "(devel)", so its `src` line carries the
-# isle-buildkit release (the base tag) instead of a binary version.
+# scyllaridae is built from source by isle-buildkit and its binary reports only "(devel)", so CI passes the version
+# isle-buildkit pins for our base tag as SCYLLARIDAE_VERSION (see the build workflow) and it goes in a `src` line.
 # The step fails if the manifest is empty. Keep this as the last step of the final stage.
 # --------------------------------------
-ARG ISLE_BUILDKIT_TAG
+ARG SCYLLARIDAE_VERSION=""
 ARG DGI_PKG_CACHE_BUST=""
 RUN set -e; a=$(uname -m); : "${DGI_PKG_CACHE_BUST}"; \
     awk -v a="$a" '/^P:/{p=substr($0,3)} /^V:/{print "DGI-PKG", a, "apk", p, substr($0,3)}' /lib/apk/db/installed | tee /etc/dgi-pkg-manifest; \
-    printf 'DGI-PKG %s src scyllaridae isle-buildkit-%s\n' "$a" "${ISLE_BUILDKIT_TAG}" | tee -a /etc/dgi-pkg-manifest; \
+    test -n "${SCYLLARIDAE_VERSION}" || { echo "SCYLLARIDAE_VERSION build arg is required" >&2; exit 1; }; \
+    printf 'DGI-PKG %s src scyllaridae %s\n' "$a" "${SCYLLARIDAE_VERSION}" | tee -a /etc/dgi-pkg-manifest; \
     test -s /etc/dgi-pkg-manifest; \
     chmod 600 /etc/dgi-pkg-manifest
