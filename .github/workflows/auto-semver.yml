@@ -7,6 +7,9 @@ on:
       - main
 jobs:
   update:
+    permissions:
+      contents: write
+      pull-requests: write   # the action comments the new tag on the PR
     if: "github.event.pull_request.merged == true && !contains(github.event.pull_request.labels.*.name, 'no-update')"
     runs-on: ubuntu-latest
     outputs:

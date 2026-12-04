@@ -68,23 +68,29 @@ jobs:
           ref: ${{ inputs.tag }}
       - name: Last tag
         id: last-tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ inputs.tag }}" != "" ] ; then
-          echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          if [ -n "$INPUT_TAG" ] ; then
+          echo "value=$INPUT_TAG" >> "$GITHUB_OUTPUT"
           else
           echo "value=$(git describe --tags --abbrev=0 2>/dev/null || echo v0.0.0)" >> "$GITHUB_OUTPUT"
           fi
       - name: Build tag structure
         id: tag-structure
+        env:
+          LAST_TAG: ${{ steps.last-tag.outputs.value }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
         run: |
-          if [ "${{ github.event_name }}" == "pull_request" ] && [ "${{ github.event.pull_request.merged }}" != "true" ] ; then
+          if [ "$EVENT_NAME" == "pull_request" ] && [ "$PR_MERGED" != "true" ] ; then
           cat - >> "$GITHUB_OUTPUT" <<EOF
           tags<<EOT
           type=sha
           type=ref,event=pr
           EOT
           EOF
-          elif [ "${{ github.event_name }}" == "push" ] ; then
+          elif [ "$EVENT_NAME" == "push" ] ; then
           cat - >> "$GITHUB_OUTPUT" <<EOF
           tags<<EOT
           type=semver,pattern={{version}}
@@ -93,7 +99,7 @@ jobs:
           EOT
           EOF
           else
-          TAG="${{ steps.last-tag.outputs.value }}"
+          TAG="$LAST_TAG"
           cat - >> "$GITHUB_OUTPUT" <<EOF
           tags<<EOT
           type=semver,pattern={{version}},value=$TAG
@@ -103,7 +109,7 @@ jobs:
           EOF
           fi
 
-          if [ "${{ github.event_name }}" == "schedule" ] || [ "${{ github.event_name }}" == "workflow_dispatch" ] ; then
+          if [ "$EVENT_NAME" == "schedule" ] || [ "$EVENT_NAME" == "workflow_dispatch" ] ; then
           cat - >> "$GITHUB_OUTPUT" <<EOF
           flavor<<EOFLAV
           latest=true
@@ -159,12 +165,17 @@ jobs:
           push: false
           platforms: linux/amd64
           tags: smoke-test:local
-          build-args: ${{ inputs.build-args }}
-          # Non-PR runs build without a cache so scheduled rebuilds can't ship
-          # stale layers. PR builds keep the cache for speed.
-          no-cache: ${{ github.event_name != 'pull_request' }}
-          cache-from: type=gha,scope=smoke
-          cache-to: type=gha,scope=smoke,mode=max
+          build-args: |
+            ${{ inputs.build-args }}
+            DGI_PKG_CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
+          # Anything but an unmerged PR (schedule, dispatch, tag push, merged-PR release)
+          # builds without a cache so rebuilds can't ship stale layers.
+          no-cache: ${{ github.event_name != 'pull_request' || github.event.pull_request.merged == true }}
+          # The GHA cache is only usable (and only useful) for unmerged PR builds: release builds run from the
+          # closed, merged PR event, where cache writes are denied ("token has no writable scopes"), and they
+          # build without a cache anyway (no-cache above).
+          cache-from: ${{ (github.event_name == 'pull_request' && github.event.pull_request.merged != true) && 'type=gha,scope=smoke' || '' }}
+          cache-to: ${{ (github.event_name == 'pull_request' && github.event.pull_request.merged != true) && 'type=gha,scope=smoke,mode=max' || '' }}
       - name: Smoke test
         if: ${{ steps.smoke-build.outcome == 'success' }}
         run: ./test/smoke.sh smoke-test:local
@@ -178,4 +189,6 @@ jobs:
           push: ${{ github.event.pull_request.head.repo.fork != true }}
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
-          build-args: ${{ inputs.build-args }}
+          build-args: |
+            ${{ inputs.build-args }}
+            DGI_PKG_CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
