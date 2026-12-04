@@ -167,7 +167,7 @@ jobs:
           tags: smoke-test:local
           build-args: |
             ${{ inputs.build-args }}
-            DGI_PKG_CACHE_BUST=${{ github.run_id }}
+            DGI_PKG_CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
           # Anything but an unmerged PR (schedule, dispatch, tag push, merged-PR release)
           # builds without a cache so rebuilds can't ship stale layers.
           no-cache: ${{ github.event_name != 'pull_request' || github.event.pull_request.merged == true }}
@@ -188,4 +188,4 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
             ${{ inputs.build-args }}
-            DGI_PKG_CACHE_BUST=${{ github.run_id }}
+            DGI_PKG_CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}

@@ -17,31 +17,35 @@ cleanup() {
 }
 trap cleanup EXIT
 
-wait_healthy() { # <port>
+wait_healthy() { # <port> <container>
   for _ in $(seq 1 30); do
     [ "$(curl -s -o /dev/null -w '%{http_code}' "localhost:$1/healthcheck" || true)" = 200 ] && return 0
     sleep 1
   done
-  echo "container on port $1 never became healthy"; return 1
+  echo "container on port $1 never became healthy"; docker logs "$2" 2>&1 | tail -20; return 1
 }
 # post <port> <content-type> <accept> <args> <file>; prints the body. Capture it first, then grep (no pipe into grep -q).
 post() { curl -sf -X POST -H "Content-Type: $2" -H "Accept: $3" -H "X-Islandora-Args: $4" --data-binary @"$5" "localhost:$1/"; }
 
 echo "1. conversions"
 docker run -d --name "$NAME" -p 18703:8080 "$IMAGE" >/dev/null
-wait_healthy 18703
-out=$(post 18703 application/pdf text/plain "-layout" "$HERE/fixtures/text.pdf"); grep -q "Hello PDF text" <<<"$out" || { echo "pdftotext failed"; exit 1; }
-out=$(post 18703 image/png text/plain "-l eng" "$HERE/fixtures/ocr.png"); grep -q "Hello" <<<"$out" || { echo "tesseract OCR failed"; exit 1; }
-out=$(post 18703 image/png text/vnd.hocr+html "-c tessedit_create_hocr=1" "$HERE/fixtures/ocr.png"); grep -q "ocrx_word" <<<"$out" || { echo "hOCR failed"; exit 1; }
+wait_healthy 18703 "$NAME"
+out=$(post 18703 application/pdf text/plain "-layout" "$HERE/fixtures/text.pdf") || { echo "pdftotext request failed"; docker logs "$NAME" 2>&1 | tail -20; exit 1; }; grep -q "Hello PDF text" <<<"$out" || { echo "pdftotext failed"; exit 1; }
+out=$(post 18703 image/png text/plain "-l eng" "$HERE/fixtures/ocr.png") || { echo "OCR request failed"; docker logs "$NAME" 2>&1 | tail -20; exit 1; }; grep -q "Hello" <<<"$out" || { echo "tesseract OCR failed"; exit 1; }
+out=$(post 18703 image/png text/vnd.hocr+html "-c tessedit_create_hocr=1" "$HERE/fixtures/ocr.png") || { echo "hOCR request failed"; docker logs "$NAME" 2>&1 | tail -20; exit 1; }; grep -q "ocrx_word" <<<"$out" || { echo "hOCR failed"; exit 1; }
 echo "  pdftotext, OCR, hOCR"
 
 echo "2. JWT verification via SCYLLARIDAE_JWKS_URI"
 auth_make_key "$WORK/site.pem"; auth_make_key "$WORK/other.pem"; auth_make_jwks "$WORK/site.pem" "$WORK/jwks.json"
-python3 -m http.server 18900 --bind 0.0.0.0 --directory "$WORK" >/dev/null 2>&1 &
+# serve ONLY the public JWKS (the private keys stay out of the served directory)
+mkdir -p "$WORK/jwks-public"; cp "$WORK/jwks.json" "$WORK/jwks-public/jwks.json"
+python3 -m http.server 18900 --bind 0.0.0.0 --directory "$WORK/jwks-public" >/dev/null 2>&1 &
 JPID=$!
+for _ in $(seq 1 20); do curl -sf localhost:18900/jwks.json >/dev/null && break; sleep 0.5; done
+curl -sf localhost:18900/jwks.json >/dev/null || { echo "JWKS server did not start on port 18900"; exit 1; }
 docker run -d --name "$NAME-auth" -p 18704:8080 --add-host host.docker.internal:host-gateway \
   -e SCYLLARIDAE_JWKS_URI=http://host.docker.internal:18900/jwks.json "$IMAGE" >/dev/null
-wait_healthy 18704
+wait_healthy 18704 "$NAME-auth"
 req() { # <token-or-empty>
   local args=(-s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: image/png' -H 'Accept: text/plain' -H 'X-Islandora-Args: -l eng' --data-binary @"$HERE/fixtures/ocr.png")
   [ -z "$1" ] || args+=(-H "Authorization: Bearer $1")

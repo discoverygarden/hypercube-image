@@ -16,11 +16,12 @@ RUN if grep -q '^jwksUri:' /app/scyllaridae.yml; then \
 # --------------------------------------
 # Package manifest: prints every installed package to the build log as
 #   DGI-PKG <arch> <type> <name> <version>
-# and also writes it to /etc/dgi-pkg-manifest in the image, so security checks do not depend on
-# build logs. DGI_PKG_CACHE_BUST (set by CI) keeps a cached layer from hiding the log lines.
+# and also writes it to /etc/dgi-pkg-manifest (root-only, mode 600) in the image, so security checks do
+# not depend on build logs. DGI_PKG_CACHE_BUST (set by CI) keeps a cached layer from hiding the log lines.
 # The step fails if the manifest is empty. Keep this as the last step of the final stage.
 # --------------------------------------
 ARG DGI_PKG_CACHE_BUST=""
 RUN set -e; a=$(uname -m); : "${DGI_PKG_CACHE_BUST}"; \
     awk -v a="$a" '/^P:/{p=substr($0,3)} /^V:/{print "DGI-PKG", a, "apk", p, substr($0,3)}' /lib/apk/db/installed | tee /etc/dgi-pkg-manifest; \
-    test -s /etc/dgi-pkg-manifest
+    test -s /etc/dgi-pkg-manifest; \
+    chmod 600 /etc/dgi-pkg-manifest

@@ -9,6 +9,9 @@ on:
     - cron: '47 4 * * 1'
   workflow_dispatch:
 
+# The weekly rebuild rebuilds the LAST RELEASED TAG (same source, fresh base image and packages), so the
+# published version tags always match the source they name. Changes merged without a version bump
+# (`no-update`) are not shipped until the next release.
 jobs:
   last-tag:
     runs-on: ubuntu-latest
@@ -19,7 +22,7 @@ jobs:
         with:
           fetch-depth: 0
       - id: t
-        run: echo "tag=$(git describe --tags --abbrev=0)" >> "$GITHUB_OUTPUT"
+        run: echo "tag=$(git describe --tags --abbrev=0 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
 
   build:
     needs: last-tag
