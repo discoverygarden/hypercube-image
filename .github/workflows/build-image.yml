@@ -1,0 +1,181 @@
+---
+# GHCR-only build/push workflow for this image.
+#
+# Modelled on discoverygarden/docker-image-reusable-workflows `build-image.yml@v2`
+# (same inputs, tag structure, smoke hook and metadata), minus everything AWS/ECR:
+#   - no `environment:` binding, no AWS credential / ECR login steps
+#   - image is pushed to ghcr.io only
+# To fold this back into the shared workflow, the diff is the ECR parts, which would
+# become opt-in (see the "ECR (optional)" markers below). Keep the two in step.
+name: Build and Push Image
+
+permissions:
+  contents: read
+  packages: write
+
+on:
+  workflow_call:
+    inputs:
+      env:
+        description: "`dev` pushes under a `dev-` image name (PR builds); `prod` pushes the real name."
+        required: false
+        type: string
+        default: ${{ github.event_name == 'pull_request' && !github.event.pull_request.merged && 'dev' || 'prod' }}
+      image-name:
+        description: The name of the image to build.
+        required: true
+        type: string
+      build-args:
+        description: Optional list of arguments to provide to the build.
+        required: false
+        type: string
+      image-flavor:
+        description: Image flavor, as per `docker/metadata-action`'s `flavor` input.
+        required: false
+        type: string
+      tag:
+        description: Specific tag to (re)build.
+        required: false
+        type: string
+      runs-on:
+        description: The platform on which to run this workflow.
+        type: string
+        required: false
+        default: ubuntu-latest
+    outputs:
+      tags:
+        description: The "{image}:{tag}" image tags.
+        value: ${{ jobs.build-push.outputs.tags }}
+      image-info:
+        description: Info about the built image.
+        value: ${{ jobs.build-push.outputs.image-info }}
+      meta-json:
+        description: Build tag/meta info, as per `docker/metadata-action`'s `json` output.
+        value: ${{ jobs.build-push.outputs.meta-json }}
+
+jobs:
+  build-push:
+    runs-on: ${{ inputs.runs-on }}
+    outputs:
+      image-info: ${{ toJson(steps.image-build.outputs) }}
+      meta-json: ${{ steps.meta.outputs.json }}
+      tags: ${{ steps.meta.outputs.tags }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+      - name: Last tag
+        id: last-tag
+        run: |
+          if [ "${{ inputs.tag }}" != "" ] ; then
+          echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+          echo "value=$(git describe --tags --abbrev=0 2>/dev/null || echo v0.0.0)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build tag structure
+        id: tag-structure
+        run: |
+          if [ "${{ github.event_name }}" == "pull_request" ] && [ "${{ github.event.pull_request.merged }}" != "true" ] ; then
+          cat - >> "$GITHUB_OUTPUT" <<EOF
+          tags<<EOT
+          type=sha
+          type=ref,event=pr
+          EOT
+          EOF
+          elif [ "${{ github.event_name }}" == "push" ] ; then
+          cat - >> "$GITHUB_OUTPUT" <<EOF
+          tags<<EOT
+          type=semver,pattern={{version}}
+          type=semver,pattern={{major}}.{{minor}}
+          type=semver,pattern={{major}}
+          EOT
+          EOF
+          else
+          TAG="${{ steps.last-tag.outputs.value }}"
+          cat - >> "$GITHUB_OUTPUT" <<EOF
+          tags<<EOT
+          type=semver,pattern={{version}},value=$TAG
+          type=semver,pattern={{major}}.{{minor}},value=$TAG
+          type=semver,pattern={{major}},value=$TAG
+          EOT
+          EOF
+          fi
+
+          if [ "${{ github.event_name }}" == "schedule" ] || [ "${{ github.event_name }}" == "workflow_dispatch" ] ; then
+          cat - >> "$GITHUB_OUTPUT" <<EOF
+          flavor<<EOFLAV
+          latest=true
+          suffix=-{{date 'YYYYMMDDHHmmss'}},onlatest=false
+          EOFLAV
+          EOF
+          else
+          cat - >> "$GITHUB_OUTPUT" <<EOF
+          flavor=""
+          EOF
+          fi
+      - name: Get tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ghcr.io/${{ github.repository_owner }}/${{ inputs.env == 'dev' && 'dev-' || '' }}${{ inputs.image-name }}
+          # ECR (optional): the shared workflow also lists
+          #   ${{ vars.DOCKER_REGISTRY_URL }}/${{ inputs.image-name }}
+          # here. Make it conditional on that var being set.
+          tags: ${{ steps.tag-structure.outputs.tags }}
+          flavor: |
+            ${{ inputs.image-flavor }}
+            ${{ steps.tag-structure.outputs.flavor }}
+
+      # --- Setup env
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # --- Configure creds
+      # ECR (optional): the shared workflow configures AWS creds (OIDC role) and logs in
+      # to ECR here, plus a prod-ECR pull login for dev builds. Skipped when no
+      # DOCKER_REGISTRY_URL / AWS_ROLE_ARN is configured.
+      - name: Log in to the GitHub Container registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # --- Optional smoke test
+      # Opt-in: runs when the calling repo provides `test/smoke.sh`. Builds a
+      # single-arch image locally and runs the script against it, so a broken
+      # image fails the job before anything is pushed.
+      - name: Build image for smoke test
+        id: smoke-build
+        if: ${{ hashFiles('test/smoke.sh') != '' }}
+        uses: docker/build-push-action@v6
+        with:
+          load: true
+          push: false
+          platforms: linux/amd64
+          tags: smoke-test:local
+          build-args: ${{ inputs.build-args }}
+          # Non-PR runs build without a cache so scheduled rebuilds can't ship
+          # stale layers. PR builds keep the cache for speed.
+          no-cache: ${{ github.event_name != 'pull_request' }}
+          cache-from: type=gha,scope=smoke
+          cache-to: type=gha,scope=smoke,mode=max
+      - name: Smoke test
+        if: ${{ steps.smoke-build.outcome == 'success' }}
+        run: ./test/smoke.sh smoke-test:local
+
+      # --- Build and push
+      # Fork PRs get a read-only token, so build but don't push for them.
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        id: image-build
+        with:
+          push: ${{ github.event.pull_request.head.repo.fork != true }}
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: ${{ inputs.build-args }}
